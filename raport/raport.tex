@@ -1,0 +1,449 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage{fontspec}
+\usepackage{babel}
+\babelprovide[import,main]{romanian}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{graphicx,booktabs,array,caption,subcaption}
+\usepackage{algorithm,algpseudocode}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\emergencystretch=3em
+\graphicspath{{../figuri/}}
+\input{numere.tex}
+\makeatletter\newcommand{\randuri}[1]{\@@input #1 }\makeatother
+
+\newtheorem{teorema}{Teorema}[section]
+\newtheorem{propozitie}[teorema]{Propoziția}
+\newtheorem{lema}[teorema]{Lema}
+\newtheorem{corolar}[teorema]{Corolarul}
+\theoremstyle{definition}
+\newtheorem{definitie}[teorema]{Definiția}
+\newtheorem{observatie}[teorema]{Observația}
+\renewcommand{\proofname}{Demonstrație}
+\floatname{algorithm}{Algoritmul}
+\algrenewcommand\algorithmicrequire{\textbf{Intrare:}}
+\captionsetup{font=small,labelfont=bf}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\Span}{\operatorname{span}}
+\newcommand{\rang}{\operatorname{rang}}
+\newcommand{\Img}{\operatorname{Im}}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+\title{\textbf{Discriminarea între cancerul de prostată și prostatită\\ prin descompunerea valorilor singulare (SVD)}\\[4pt]
+\large Proiect -- Matematici Fundamentale pentru AI 1}
+\author{David\\ IAAEA, Facultatea CSIE, ASE București}
+\date{Decembrie 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Atât cancerul de prostată, cât și prostatita (inflamația prostatei) cresc nivelul seric al PSA, astfel că o valoare crescută a PSA nu indică singură care dintre cele două afecțiuni este prezentă. Proiectul construiește un clasificator bazat exclusiv pe descompunerea valorilor singulare: fiecare clasă de pacienți este modelată printr-un subspațiu afin de dimensiune $k$, obținut din SVD-ul matricei clasei, iar un pacient nou este atribuit clasei al cărei subspațiu îl aproximează cel mai bine (reziduu minim de proiecție ortogonală). Justificăm metoda prin teorema Eckart--Young--Mirsky, implementăm SVD și de la zero (metoda puterii cu deflație), alegem $k$ prin validare încrucișată și evaluăm pe un set de test separat. Pe un set de date \emph{sintetic} de \Ntot{} pacienți și \Nfeat{} caracteristici clinice, clasificatorul obține pe setul de test o acuratețe de \tsAcc{} (IC 95\%: \tsCI), sensibilitate \tsSens{}, specificitate \tsSpec{} și AUC $=\tsAuc$.
+\end{abstract}
+
+\paragraph{Avertisment.} Datele folosite sunt generate artificial (Secțiunea~\ref{sec:date}), nu provin de la pacienți reali. Proiectul are scop didactic, de algebră liniară; nu este un instrument de diagnostic. Diagnosticul cancerului de prostată se stabilește prin biopsie.
+
+\tableofcontents
+
+%=====================================================================
+\section{Formularea problemei}
+%=====================================================================
+Fie $d=\Nfeat$ numărul de caracteristici măsurate pentru un pacient. Un pacient este descris de un vector $x\in\R^d$ și are o etichetă $y\in\{0,1\}$, unde
+\[
+y=1 \;\Longleftrightarrow\; \text{cancer de prostată},\qquad y=0 \;\Longleftrightarrow\; \text{prostatită}.
+\]
+Se dă un set de antrenare $\mathcal{D}=\{(x_j,y_j)\}_{j=1}^{N}$. Se cere o funcție de decizie $\hat c:\R^d\to\{0,1\}$ construită numai cu instrumente de algebră liniară (SVD și proiecții ortogonale), care să prezică eticheta unui pacient nou, precum și o evaluare onestă a performanței ei pe pacienți nefolosiți la construcție.
+
+\paragraph{Ideea metodei.} Pacienții dintr-o clasă nu umplu uniform spațiul $\R^d$: variabilele lor sunt corelate (de exemplu, leucocitele, CRP-ul și temperatura cresc împreună în inflamație). Prin urmare, norii de puncte ai fiecărei clase sunt concentrați în jurul unui subspațiu afin de dimensiune mică. SVD furnizează, pentru fiecare clasă, cel mai bun astfel de subspațiu în sensul celor mai mici pătrate (Corolarul~\ref{cor:subspatiu}). Un pacient nou este atribuit clasei de al cărei subspațiu este cel mai apropiat. Metoda este cunoscută în literatură drept clasificare prin subspații (Eldén~\cite{elden}, pentru recunoașterea cifrelor scrise de mână; SIMCA, Wold~\cite{wold}).
+
+%=====================================================================
+\section{Datele}\label{sec:date}
+%=====================================================================
+\subsection{Caracteristicile}
+Tabelul~\ref{tab:caract} definește cele $d=\Nfeat$ caracteristici. Au fost alese variabile folosite clinic pentru a distinge cele două afecțiuni: raportul PSA liber/total este de regulă mai mic în cancer~\cite{catalona}; inflamația crește PSA-ul~\cite{nadler} dar și markerii inflamatori; prostatita afectează frecvent bărbați mai tineri și produce durere pelvină~\cite{krieger}.
+
+\begin{table}[ht]
+\centering\small
+\caption{Caracteristicile și distribuțiile din care au fost generate. $\mathcal{N}(\mu,s)$: normală cu media $\mu$ și abaterea standard $s$; $\mathcal{LN}(m,s)$: log-normală cu mediana $m$ (adică $\ln X\sim\mathcal N(\ln m,s)$). Valorile normale sunt trunchiate la intervale plauzibile.}
+\label{tab:caract}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Caracteristică (cod) & Unitate & Cancer ($y=1$) & Prostatită ($y=0$)\\
+\midrule
+\texttt{varsta} & ani & $\mathcal N(67,7)$ & $\mathcal N(50,12)$\\
+\texttt{volum\_prostata} & cm$^3$ & $\mathcal N(42,12)$ & $\mathcal N(36,10)$\\
+\texttt{psa\_total} & ng/mL & $\mathcal{LN}(8{,}5;\,0{,}45)$ & $\mathcal{LN}(6{,}5;\,0{,}55)$\\
+\texttt{raport\_psa\_liber} & \% & $\mathcal N(13,5)$ & $\mathcal N(23,7)$\\
+\texttt{densitate\_psa} & ng/mL/cm$^3$ & \multicolumn{2}{c}{$=\texttt{psa\_total}/\texttt{volum\_prostata}$ (derivată)}\\
+\texttt{viteza\_psa} & ng/mL/an & $\mathcal{LN}(0{,}9;\,0{,}6)$ & $\mathcal{LN}(0{,}5;\,0{,}8)$\\
+\texttt{leucocite} & /câmp (EPS) & $\mathcal{LN}(4;\,0{,}7)$ & $\mathcal{LN}(18;\,0{,}6)$\\
+\texttt{crp} & mg/L & $\mathcal{LN}(3;\,0{,}7)$ & $\mathcal{LN}(14;\,0{,}8)$\\
+\texttt{temperatura} & °C & $\mathcal N(36{,}8;\,0{,}3)$ & $\mathcal N(37{,}5;\,0{,}6)$\\
+\texttt{scor\_durere} & 0--21 (NIH-CPSI) & $\mathcal N(4;\,2{,}5)$ & $\mathcal N(11,4)$\\
+\texttt{scor\_pca3} & -- & $\mathcal{LN}(50;\,0{,}45)$ & $\mathcal{LN}(22;\,0{,}5)$\\
+\texttt{pirads} & 1--5 (RMN) & $p=(.02,.08,.20,.40,.30)$ & $p=(.10,.35,.35,.15,.05)$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cazurile dificile}
+Pentru ca problema să nu fie trivială, fiecare clasă este un amestec:
+\begin{itemize}[nosep]
+\item 15\% dintre pacienții cu cancer au și inflamație asociată: $\texttt{leucocite}\sim\mathcal{LN}(14;0{,}6)$, $\texttt{crp}\sim\mathcal{LN}(12;0{,}7)$, $\texttt{scor\_durere}\sim\mathcal N(9,3)$, $\texttt{temperatura}\sim\mathcal N(37{,}2;0{,}5)$;
+\item 15\% dintre pacienții cu prostatită au o formă cronică „silențioasă”: $\texttt{leucocite}\sim\mathcal{LN}(7;0{,}6)$, $\texttt{crp}\sim\mathcal{LN}(4;0{,}6)$, $\texttt{temperatura}\sim\mathcal N(36{,}9;0{,}3)$, $\texttt{scor\_durere}\sim\mathcal N(7,3)$.
+\end{itemize}
+S-au generat $\Ncancer$ pacienți cu cancer și $\Nprost$ cu prostatită (generator cu sămânța 42, fișierul \texttt{generare\_date.py}). Codul acceptă la fel de bine un fișier CSV real cu aceleași coloane.
+
+\subsection{Împărțirea datelor}
+Indicii $\{1,\dots,\Ntot\}$ sunt împărțiți stratificat (aceeași proporție de clase) în set de antrenare ($N=\Ntrain$) și set de test ($\Ntest$). Setul de test nu este folosit nici la preprocesare, nici la alegerea lui $k$; este folosit o singură dată, la final.
+
+%=====================================================================
+\section{Preliminarii de algebră liniară}
+%=====================================================================
+Toți vectorii sunt coloane, $\norm{\cdot}$ este norma euclidiană, iar pentru o matrice $A\in\R^{m\times n}$, $\norm{A}_F=\big(\sum_{i,j}a_{ij}^2\big)^{1/2}=\sqrt{\operatorname{tr}(A^\top A)}$.
+
+\begin{definitie}
+O matrice $B\in\R^{d\times k}$ are \emph{coloane ortonormate} dacă $B^\top B=I_k$. O matrice pătrată $Q$ este \emph{ortogonală} dacă $Q^\top Q=QQ^\top=I$. Înmulțirea cu o matrice ortogonală păstrează normele: $\norm{Qx}^2=x^\top Q^\top Qx=\norm{x}^2$, și deci $\norm{QA}_F=\norm{AQ}_F=\norm{A}_F$.
+\end{definitie}
+
+\begin{definitie}
+O matrice $P\in\R^{d\times d}$ este un \emph{proiector ortogonal} pe subspațiul $S=\Img P$ dacă $P^2=P$ și $P^\top=P$.
+\end{definitie}
+
+\begin{propozitie}[proiecția ortogonală]\label{prop:proiectie}
+Fie $B\in\R^{d\times k}$ cu $B^\top B=I_k$, $S=\Span(B)$ și $P=BB^\top$. Atunci:
+\begin{enumerate}[label=(\alph*),nosep]
+\item $P$ este proiector ortogonal și $\Img P=S$;
+\item pentru orice $x\in\R^d$, $x-Px\perp S$ și $\norm{x}^2=\norm{Px}^2+\norm{(I-P)x}^2$;
+\item $Px$ este punctul unic din $S$ cel mai apropiat de $x$:\; $\displaystyle\min_{s\in S}\norm{x-s}=\norm{(I-P)x}$.
+\end{enumerate}
+\end{propozitie}
+\begin{proof}
+(a) $P^2=B(B^\top B)B^\top=BB^\top=P$ și $P^\top=(B^\top)^\top B^\top=P$. Evident $\Img P\subseteq\Img B=S$; reciproc, dacă $s=Bc$, atunci $Ps=B(B^\top B)c=Bc=s$, deci $S\subseteq\Img P$.
+(b) $B^\top(x-Px)=B^\top x-(B^\top B)B^\top x=0$, deci $x-Px$ este ortogonal pe fiecare coloană a lui $B$, deci pe $S$. Cum $Px\in S$, $\langle Px,x-Px\rangle=0$ și din teorema lui Pitagora rezultă identitatea.
+(c) Pentru $s\in S$, $Px-s\in S$, deci $x-Px\perp Px-s$ și
+$\norm{x-s}^2=\norm{x-Px}^2+\norm{Px-s}^2\ge\norm{x-Px}^2$, cu egalitate dacă și numai dacă $s=Px$.
+\end{proof}
+
+%=====================================================================
+\section{Descompunerea valorilor singulare}
+%=====================================================================
+\begin{teorema}[existența SVD]\label{thm:svd}
+Fie $A\in\R^{m\times n}$, $p=\min(m,n)$ și $r=\rang A$. Există matrice ortogonale $U=[u_1,\dots,u_m]\in\R^{m\times m}$, $V=[v_1,\dots,v_n]\in\R^{n\times n}$ și o matrice $\Sigma\in\R^{m\times n}$ cu $\Sigma_{ii}=\sigma_i$ și zero în rest, unde $\sigma_1\ge\sigma_2\ge\dots\ge\sigma_r>0=\sigma_{r+1}=\dots=\sigma_p$, astfel încât
+\[
+A=U\Sigma V^\top=\sum_{i=1}^{r}\sigma_i\,u_iv_i^\top .
+\]
+Numerele $\sigma_i$ se numesc \emph{valori singulare}, iar $u_i$, $v_i$ \emph{vectori singulari} stângi, respectiv drepți.
+\end{teorema}
+\begin{proof}
+Matricea $A^\top A\in\R^{n\times n}$ este simetrică, deci, conform teoremei spectrale, $A^\top A=V\Lambda V^\top$ cu $V$ ortogonală și $\Lambda=\operatorname{diag}(\lambda_1\ge\dots\ge\lambda_n)$. Valorile proprii sunt nenegative: $\lambda_i=v_i^\top A^\top Av_i=\norm{Av_i}^2\ge 0$. Cum $\rang(A^\top A)=\rang A=r$, exact $r$ dintre ele sunt strict pozitive. Definim $\sigma_i=\sqrt{\lambda_i}$ și, pentru $i\le r$, $u_i=Av_i/\sigma_i$. Acești vectori sunt ortonormați:
+\[
+u_i^\top u_j=\frac{v_i^\top A^\top Av_j}{\sigma_i\sigma_j}=\frac{\lambda_j\,v_i^\top v_j}{\sigma_i\sigma_j}=\delta_{ij}.
+\]
+Completăm $\{u_1,\dots,u_r\}$ până la o bază ortonormată a lui $\R^m$ (Gram--Schmidt). Pentru $i\le r$ avem $Av_i=\sigma_iu_i$ prin construcție, iar pentru $i>r$, $\norm{Av_i}^2=\lambda_i=0$, deci $Av_i=0$. Așadar $AV=U\Sigma$ și, înmulțind la dreapta cu $V^\top$, $A=U\Sigma V^\top$.
+\end{proof}
+
+\begin{observatie}\label{obs:consecinte}
+Din teoremă rezultă imediat: $\Img A=\Span\{u_1,\dots,u_r\}$; $\norm{A}_F^2=\norm{\Sigma}_F^2=\sum_i\sigma_i^2$ (normele Frobenius sunt invariante la înmulțirea cu matrice ortogonale); $\norm{A}_2=\sigma_1$. În implementare folosim SVD-ul \emph{redus} $A=U_p\Sigma_pV_p^\top$, care păstrează doar primele $p$ coloane ale lui $U$ și $V$.
+\end{observatie}
+
+\begin{definitie}
+Pentru $0\le k\le r$, \emph{trunchierea de rang $k$} a lui $A$ este $A_k=\sum_{i=1}^{k}\sigma_iu_iv_i^\top=U_k\Sigma_kV_k^\top$, unde $U_k=[u_1,\dots,u_k]$.
+\end{definitie}
+
+\begin{lema}[inegalitatea lui Weyl pentru valori singulare~\cite{hornjohnson}]\label{lem:weyl}
+Pentru $X,Y\in\R^{m\times n}$ și indici $i,j\ge1$ cu $i+j-1\le p$: $\;\sigma_{i+j-1}(X+Y)\le\sigma_i(X)+\sigma_j(Y)$.
+\end{lema}
+
+\begin{teorema}[Eckart--Young--Mirsky~\cite{eckartyoung}]\label{thm:ey}
+Pentru orice $B\in\R^{m\times n}$ cu $\rang B\le k$,
+\[
+\norm{A-B}_F\;\ge\;\norm{A-A_k}_F=\Big(\sum_{i=k+1}^{p}\sigma_i^2\Big)^{1/2}.
+\]
+Așadar $A_k$ este cea mai bună aproximare de rang cel mult $k$ a lui $A$ în norma Frobenius.
+\end{teorema}
+\begin{proof}
+Egalitatea: $A-A_k=\sum_{i>k}\sigma_iu_iv_i^\top$ este un SVD cu valorile singulare $\sigma_{k+1},\dots,\sigma_p$, deci $\norm{A-A_k}_F^2=\sum_{i>k}\sigma_i^2$ (Observația~\ref{obs:consecinte}).
+Inegalitatea: aplicăm Lema~\ref{lem:weyl} cu $X=A-B$, $Y=B$, $j=k+1$. Cum $\rang B\le k$, $\sigma_{k+1}(B)=0$, deci $\sigma_{i+k}(A)\le\sigma_i(A-B)$ pentru orice $i\le p-k$. Atunci
+\[
+\norm{A-B}_F^2=\sum_{i=1}^{p}\sigma_i(A-B)^2\ge\sum_{i=1}^{p-k}\sigma_{i+k}(A)^2=\sum_{i=k+1}^{p}\sigma_i^2 .\qedhere
+\]
+\end{proof}
+
+Rezultatul pe care se sprijină clasificatorul este următoarea reformulare geometrică.
+
+\begin{corolar}[cel mai bun subspațiu de dimensiune $k$]\label{cor:subspatiu}
+Fie $A=[a_1,\dots,a_N]\in\R^{d\times N}$ cu SVD-ul $A=U\Sigma V^\top$. Pentru orice subspațiu $S\subseteq\R^d$ cu $\dim S=k$ și proiectorul ortogonal $P_S$ pe $S$,
+\[
+\sum_{j=1}^{N}\norm{a_j-P_Sa_j}^2\;\ge\;\sum_{i=k+1}^{p}\sigma_i^2 ,
+\]
+cu egalitate pentru $S=\Span\{u_1,\dots,u_k\}$, adică $P_S=U_kU_k^\top$.
+\end{corolar}
+\begin{proof}
+Membrul stâng este $\norm{A-P_SA}_F^2$ (suma pe coloane). Matricea $P_SA$ are coloanele în $S$, deci $\rang(P_SA)\le k$, iar Teorema~\ref{thm:ey} dă inegalitatea. Pentru $P_S=U_kU_k^\top$, folosind $U_k^\top u_i=e_i$ pentru $i\le k$ și $0$ pentru $i>k$:
+$U_kU_k^\top A=\sum_i\sigma_i\,U_kU_k^\top u_i\,v_i^\top=\sum_{i\le k}\sigma_iu_iv_i^\top=A_k$, deci se atinge egalitatea.
+\end{proof}
+
+\begin{propozitie}[centrul optim al unui subspațiu afin]\label{prop:centru}
+Fie $P$ un proiector ortogonal fixat și $\mu=\frac1N\sum_ja_j$. Funcția $f(m)=\sum_{j}\norm{(I-P)(a_j-m)}^2$ își atinge minimul în $m=\mu$.
+\end{propozitie}
+\begin{proof}
+Fie $Q=I-P$, tot proiector ortogonal. Scriem $a_j-m=(a_j-\mu)+(\mu-m)$. Cum $\sum_j(a_j-\mu)=0$, termenul mixt $2\sum_j\langle Q(a_j-\mu),Q(\mu-m)\rangle$ se anulează și $f(m)=\sum_j\norm{Q(a_j-\mu)}^2+N\norm{Q(\mu-m)}^2\ge f(\mu)$.
+\end{proof}
+
+Combinând Propoziția~\ref{prop:centru} cu Corolarul~\ref{cor:subspatiu} aplicat matricei centrate $[a_1-\mu,\dots,a_N-\mu]$, obținem: \emph{subspațiul afin de dimensiune $k$ cel mai apropiat (în sensul celor mai mici pătrate) de punctele $a_1,\dots,a_N$ este $\mu+\Span\{u_1,\dots,u_k\}$, unde $u_i$ sunt vectorii singulari stângi ai matricei centrate.}
+
+%=====================================================================
+\section{Metoda}
+%=====================================================================
+\subsection{Preprocesare}
+Variabilele \texttt{psa\_total}, \texttt{densitate\_psa}, \texttt{viteza\_psa}, \texttt{leucocite}, \texttt{crp}, \texttt{scor\_pca3} sunt puternic asimetrice; le aplicăm $\ln$. Notăm cu $\varphi:\R^d\to\R^d$ această transformare (identitate pe celelalte coordonate). Apoi standardizăm:
+\begin{gather*}
+z=D^{-1}\big(\varphi(x)-m\big),\qquad m=\frac1N\sum_{j=1}^N\varphi(x_j),\\
+D=\operatorname{diag}(s_1,\dots,s_d),\qquad s_l^2=\frac{1}{N-1}\sum_{j=1}^{N}\big(\varphi(x_j)_l-m_l\big)^2,
+\end{gather*}
+cu $m$ și $D$ estimate \emph{numai} pe setul de antrenare și aplicate apoi neschimbate pe setul de test. Standardizarea este necesară deoarece SVD depinde de scară: fără ea, variabila cu cele mai mari valori numerice (de exemplu volumul, de ordinul zecilor) ar domina distanțele euclidiene.
+
+\subsection{Analiza componentelor principale prin SVD (explorare)}
+Fie $Z\in\R^{N\times d}$ matricea de antrenare standardizată (pacienți pe rânduri) și $\tilde Z=Z-\mathbf 1\bar z^\top$ versiunea ei centrată, cu SVD-ul $\tilde Z=U\Sigma V^\top$. Matricea de covarianță empirică este
+\[
+C=\frac{1}{N-1}\tilde Z^\top\tilde Z=V\,\frac{\Sigma^\top\Sigma}{N-1}\,V^\top ,
+\]
+deci direcțiile principale sunt vectorii singulari drepți $v_i$, varianța pe direcția $v_i$ este $\sigma_i^2/(N-1)$, iar fracțiunea de varianță explicată de componenta $i$ este $\sigma_i^2/\sum_l\sigma_l^2$. Coordonatele pacienților în noua bază sunt $\tilde ZV=U\Sigma$. PCA nu folosește etichetele; o folosim pentru a vedea structura datelor (Secțiunea~\ref{sec:rez}).
+
+\subsection{Clasificatorul prin subspații SVD}
+\begin{definitie}[modelul unei clase]\label{def:model}
+Pentru clasa $c\in\{0,1\}$, fie $z_1^{(c)},\dots,z_{N_c}^{(c)}$ pacienții de antrenare standardizați din clasa $c$, $\mu_c=\frac1{N_c}\sum_jz_j^{(c)}$ și
+\[
+A_c=\big[\,z_1^{(c)}-\mu_c,\;\dots,\;z_{N_c}^{(c)}-\mu_c\,\big]\in\R^{d\times N_c}\quad(\text{pacienți pe coloane}).
+\]
+Fie $A_c=U^{(c)}\Sigma^{(c)}V^{(c)\top}$ SVD-ul ei și $B_c=[u_1^{(c)},\dots,u_k^{(c)}]\in\R^{d\times k}$. Modelul clasei $c$ este subspațiul afin $\mathcal S_c=\mu_c+\Span(B_c)$.
+\end{definitie}
+Conform Corolarului~\ref{cor:subspatiu} și Propoziției~\ref{prop:centru}, $\mathcal S_c$ este subspațiul afin de dimensiune $k$ care minimizează suma pătratelor distanțelor de la pacienții clasei $c$.
+
+\begin{definitie}[reziduu și regulă de decizie]
+Pentru un pacient standardizat $z\in\R^d$, \emph{reziduul} față de clasa $c$ este
+\[
+r_c(z)=\norm{(I-B_cB_c^\top)(z-\mu_c)} .
+\]
+Conform Propoziției~\ref{prop:proiectie}(c), $r_c(z)=\operatorname{dist}(z,\mathcal S_c)$. Regula de decizie și scorul continuu sunt
+\[
+\hat c(z)=\argmin_{c\in\{0,1\}}r_c(z),\qquad s(z)=r_0(z)-r_1(z),
+\]
+deci $\hat c(z)=1\iff s(z)>0$. Pragul $0$ poate fi înlocuit cu un prag $\tau$ (pentru curba ROC).
+\end{definitie}
+
+\begin{algorithm}[ht]
+\caption{Clasificare prin subspații SVD}\label{alg:clasif}
+\begin{algorithmic}[1]
+\Require date de antrenare standardizate $\{(z_j,y_j)\}$, dimensiunea $k$
+\For{$c\in\{0,1\}$} \Comment{antrenare}
+  \State $\mu_c\gets$ media pacienților din clasa $c$
+  \State $A_c\gets[\,z_j-\mu_c\,]_{y_j=c}\in\R^{d\times N_c}$
+  \State $U^{(c)},\Sigma^{(c)},V^{(c)}\gets\mathrm{SVD}(A_c)$;\quad $B_c\gets U^{(c)}_{:,1:k}$
+\EndFor
+\Function{Prezice}{$x$} \Comment{pacient nou, valori brute}
+  \State $z\gets D^{-1}(\varphi(x)-m)$ \Comment{statisticile setului de antrenare}
+  \For{$c\in\{0,1\}$}\quad $w\gets z-\mu_c$;\quad $r_c\gets\norm{w-B_c(B_c^\top w)}$ \EndFor
+  \State \Return $\argmin_c r_c$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\begin{observatie}[de ce $k$ nu trebuie să fie mare]\label{obs:k}
+Dacă $k=d$, atunci $B_cB_c^\top=I$ și $r_c\equiv0$ pentru ambele clase, deci clasificatorul nu mai distinge nimic. Mai general, pe măsură ce $k$ crește, subspațiile ambelor clase ajung să conțină direcțiile de variație \emph{comune} celor două clase și reziduurile devin mici și asemănătoare. Valoarea lui $k$ este un compromis între a descrie bine clasa (k mare) și a păstra capacitatea de discriminare (k mic); o alegem prin validare încrucișată.
+\end{observatie}
+
+Costul este mic: antrenarea cere câte un SVD al unei matrice $d\times N_c$, adică $O(d^2N_c)$ operații, iar clasificarea unui pacient $O(dk)$ operații pe clasă.
+
+\subsection{Metodă de comparație}
+Pentru a avea un reper, folosim tot o metodă bazată pe SVD: proiectăm pacienții pe primele $k'$ componente principale ($t=V_{k'}^\top(z-\bar z)$) și atribuim pacientul clasei cu centroidul (media proiecțiilor) cel mai apropiat.
+
+\subsection{Implementarea proprie a SVD: metoda puterii cu deflație}
+Pentru a verifica înțelegerea teoremei~\ref{thm:svd}, SVD-ul a fost implementat și de la zero (funcția \texttt{svd\_metoda\_puterii}).
+
+\begin{propozitie}[convergența metodei puterii]\label{prop:putere}
+Fie $A^\top A=\sum_i\lambda_iv_iv_i^\top$ cu $\lambda_1>\lambda_2\ge\dots\ge0$ ($\lambda_i=\sigma_i^2$) și $x^{(0)}$ cu $c_1=v_1^\top x^{(0)}\ne0$. Șirul $x^{(t+1)}=A^\top Ax^{(t)}/\norm{A^\top Ax^{(t)}}$ satisface
+\[
+\tan\angle\big(x^{(t)},v_1\big)\le\Big(\frac{\sigma_2}{\sigma_1}\Big)^{2t}\tan\angle\big(x^{(0)},v_1\big)\xrightarrow[t\to\infty]{}0 .
+\]
+\end{propozitie}
+\begin{proof}
+Scriem $x^{(0)}=\sum_ic_iv_i$. Normalizarea nu schimbă direcția, deci $x^{(t)}$ este paralel cu $(A^\top A)^tx^{(0)}=\sum_ic_i\lambda_i^tv_i$. Atunci
+\[
+\tan\angle(x^{(t)},v_1)=\frac{\big(\sum_{i\ge2}c_i^2\lambda_i^{2t}\big)^{1/2}}{|c_1|\lambda_1^t}\le\Big(\frac{\lambda_2}{\lambda_1}\Big)^t\frac{\big(\sum_{i\ge2}c_i^2\big)^{1/2}}{|c_1|}=\Big(\frac{\sigma_2}{\sigma_1}\Big)^{2t}\tan\angle(x^{(0)},v_1).\qedhere
+\]
+\end{proof}
+După ce s-a obținut $v_1$, se iau $\sigma_1=\norm{Av_1}$, $u_1=Av_1/\sigma_1$ și se trece la matricea \emph{deflată} $A-\sigma_1u_1v_1^\top=\sum_{i\ge2}\sigma_iu_iv_i^\top$, al cărei prim triplet singular este $(\sigma_2,u_2,v_2)$; procedeul se repetă. Pentru stabilitate, la fiecare pas vectorul iterat este reortogonalizat față de $v_1,\dots,v_{i-1}$ deja găsiți. O alegere aleatoare a lui $x^{(0)}$ are probabilitate $1$ ca $c_1\ne0$.
+
+\begin{observatie}[de ce în proiect folosim totuși \texttt{numpy.linalg.svd}]
+Metoda puterii lucrează cu $A^\top A$, iar $\kappa_2(A^\top A)=\kappa_2(A)^2$, deci pierde aproximativ de două ori mai multe cifre exacte când $A$ este prost condiționată; în plus, convergența este lentă dacă $\sigma_i\approx\sigma_{i+1}$. \texttt{numpy.linalg.svd} apelează LAPACK, care folosește bidiagonalizarea Golub--Kahan direct pe $A$~\cite{golub,trefethen}. De aceea, implementarea proprie este folosită ca verificare, iar clasificatorul folosește LAPACK.
+\end{observatie}
+
+\subsection{Protocolul de evaluare}
+\begin{enumerate}[nosep]
+\item \textbf{Alegerea lui $k$}: validare încrucișată stratificată cu 5 fold-uri, \emph{numai} pe setul de antrenare. În fiecare fold, statisticile de standardizare $m,D$ se re-estimează pe cele 4 fold-uri de antrenare. Se alege $k$ cu acuratețea medie maximă (la egalitate, cel mai mic $k$). Valorile încercate: $k=1,\dots,d-1$.
+\item \textbf{Evaluarea finală}: modelul este antrenat pe tot setul de antrenare cu $k$ ales și aplicat o singură dată pe setul de test.
+\end{enumerate}
+Cu clasa pozitivă $1$ (cancer) și notațiile TP, TN, FP, FN pentru numărul de pozitivi adevărați, negativi adevărați, pozitivi falși și negativi falși:
+\begin{gather*}
+\text{acuratețe}=\frac{TP+TN}{TP+TN+FP+FN},\qquad\text{sensibilitate}=\frac{TP}{TP+FN},\\
+\text{specificitate}=\frac{TN}{TN+FP},\qquad\text{precizie}=\frac{TP}{TP+FP},\\
+F_1=\frac{2\cdot\text{precizie}\cdot\text{sensibilitate}}{\text{precizie}+\text{sensibilitate}} .
+\end{gather*}
+Aria de sub curba ROC se estimează prin statistica Mann--Whitney,
+\[
+\mathrm{AUC}=\frac{1}{n_1n_0}\sum_{i:\,y_i=1}\;\sum_{j:\,y_j=0}\Big(\mathbf 1[s_i>s_j]+\tfrac12\,\mathbf 1[s_i=s_j]\Big),
+\]
+adică probabilitatea ca un pacient cu cancer ales la întâmplare să aibă scor mai mare decât unul cu prostatită. Pentru acuratețe raportăm intervalul de încredere Wilson de 95\%.
+
+%=====================================================================
+\section{Rezultate}\label{sec:rez}
+%=====================================================================
+\subsection{Verificarea SVD-ului propriu}
+Pe matricea de antrenare centrată ($\Ntrain\times\Nfeat$), implementarea proprie coincide cu LAPACK până la precizia mașinii: $\max_i|\sigma_i^{\text{propriu}}-\sigma_i^{\text{LAPACK}}|=\svdDifSigma$, eroarea relativă de reconstrucție $\norm{A-U\Sigma V^\top}_F/\norm{A}_F=\svdRecon$, iar $\norm{U^\top U-I}_F=\svdOrtU$, $\norm{V^\top V-I}_F=\svdOrtV$.
+
+Tabelul~\ref{tab:ey} verifică numeric Teorema~\ref{thm:ey}: eroarea aproximării de rang $k$, calculată direct, este egală cu suma pătratelor valorilor singulare rămase.
+
+\begin{table}[ht]
+\centering\small
+\caption{Verificarea numerică a teoremei Eckart--Young--Mirsky pe matricea de antrenare centrată.}
+\label{tab:ey}
+\begin{tabular}{@{}ccc@{}}
+\toprule
+$k$ & $\norm{A-A_k}_F^2$ (calculat direct) & $\sum_{i>k}\sigma_i^2$\\
+\midrule
+\randuri{tabel_ey.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Spectrul și structura datelor}
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{spectru_svd.png}
+\caption{Valorile singulare ale matricei de antrenare centrate și varianța explicată.}
+\label{fig:spectru}
+\end{figure}
+
+Figura~\ref{fig:spectru} arată că primele două direcții singulare explică \veCumDoi{} din varianță (\veUnu{} și \veDoi). Ultima valoare singulară este anormal de mică: $\sigma_{12}=\sigmaDoisprezece$ față de $\sigma_{11}=\sigmaUnsprezece$ (varianță explicată \veUltim, număr de condiționare $\sigma_1/\sigma_{12}=\condNum$). Vectorul singular corespunzător are componentele dominante $0{,}62$ pe \texttt{psa\_total}, $-0{,}70$ pe \texttt{densitate\_psa} și $-0{,}35$ pe \texttt{volum\_prostata}. Explicația este chiar definiția densității: $\ln(\text{densitate})=\ln(\text{PSA})-\ln(\text{volum})$, iar $\ln(\text{volum})$ este aproape liniar în volum pe intervalul de valori observat. SVD a detectat automat această dependență aproape liniară, adică \emph{rangul numeric} al datelor este $11$, nu $12$. Faptul explică și Observația~\ref{obs:k}: la $k=11$ subspațiile ambelor clase acoperă practic tot spațiul ocupat de date.
+
+\begin{figure}[ht]
+\centering
+\begin{subfigure}{0.46\linewidth}\includegraphics[width=\linewidth]{pca_2d.png}\caption{}\label{fig:pca}\end{subfigure}\hfill
+\begin{subfigure}{0.52\linewidth}
+\centering\scriptsize
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Caracteristică & $v_1$ & $v_2$\\
+\midrule
+\randuri{tabel_incarcari.tex}
+\bottomrule
+\end{tabular}
+\vspace{6pt}
+\caption{}\label{tab:incarcari}
+\end{subfigure}
+\caption{(a) Pacienții de antrenare în coordonatele primelor două direcții singulare (culorile sunt adăugate după calcul, PCA nu folosește etichetele). (b) Componentele vectorilor $v_1$, $v_2$.}
+\end{figure}
+
+Direcția $v_1$ separă aproape singură clasele (Figura~\ref{fig:pca}), deși a fost obținută fără etichete. Componentele ei (tabelul din Figura~\ref{tab:incarcari}) au o interpretare clinică clară: coeficienți pozitivi pentru vârstă, PCA3, PI-RADS și viteza PSA, negativi pentru leucocite, durere, CRP, temperatură și raportul PSA liber. $v_1$ este deci o axă „profil tumoral vs.\ profil inflamator”. În schimb, $v_2$ este dominată de PSA total, densitatea PSA și volum, adică de nivelul PSA, care nu discriminează: proiecțiile ambelor clase pe $v_2$ se suprapun. Acesta este exact faptul clinic de la care a pornit proiectul: PSA crescut apare în ambele afecțiuni.
+
+\subsection{Alegerea lui $k$}
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.85\linewidth]{validare_k.png}
+\caption{Acuratețea medie ($\pm$ o abatere standard) pe cele 5 fold-uri, în funcție de $k$.}
+\label{fig:cv}
+\end{figure}
+
+\begin{table}[ht]
+\centering\small
+\caption{Acuratețea în validarea încrucișată (medie $\pm$ abatere standard pe 5 fold-uri). Cu aldine: $k$ ales.}
+\label{tab:cv}
+\begin{tabular}{@{}ccc@{}}
+\toprule
+$k$ & subspațiu SVD & centroid PCA\\
+\midrule
+\randuri{tabel_cv.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Pentru clasificatorul prin subspații, acuratețea este maximă la $k=\kSub$ (\cvSub{} $\pm$ \cvSubSd) și scade monoton spre \cvSubMax{} la $k=11$, cum prezice Observația~\ref{obs:k} (Figura~\ref{fig:cv}, Tabelul~\ref{tab:cv}). Cu $k=1$, fiecare clasă este descrisă de o dreaptă care trece prin media ei, pe direcția de variație maximă a clasei. Pentru metoda de comparație s-a ales $k'=\kCen$ (\cvCen{} $\pm$ \cvCenSd). Diferențele dintre cele două metode în validarea încrucișată sunt mai mici decât o abatere standard.
+
+\subsection{Performanța pe setul de test}
+\begin{table}[ht]
+\centering\small
+\caption{Rezultate pe setul de test ($\Ntest$ pacienți, folosit o singură dată).}
+\label{tab:test}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & Subspațiu SVD ($k=\kSub$) & Centroid PCA ($k'=\kCen$)\\
+\midrule
+TP / TN / FP / FN & \tsTP{} / \tsTN{} / \tsFP{} / \tsFN & \tcTP{} / \tcTN{} / \tcFP{} / \tcFN\\
+Acuratețe & \tsAcc & \tcAcc\\
+IC 95\% (Wilson) & \tsCI & \tcCI\\
+Sensibilitate & \tsSens & \tcSens\\
+Specificitate & \tsSpec & \tcSpec\\
+Precizie & \tsPrec & \tcPrec\\
+$F_1$ & \tsFu & \tcFu\\
+AUC & \tsAuc & \tcAuc\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\begin{subfigure}{0.40\linewidth}\includegraphics[width=\linewidth]{confuzie.png}\caption{}\end{subfigure}\hspace{1em}
+\begin{subfigure}{0.44\linewidth}\includegraphics[width=\linewidth]{roc.png}\caption{}\end{subfigure}\\[4pt]
+\begin{subfigure}{0.55\linewidth}\includegraphics[width=\linewidth]{reziduuri.png}\caption{}\label{fig:rez}\end{subfigure}
+\caption{Setul de test: (a) matricea de confuzie a clasificatorului prin subspații; (b) curbele ROC; (c) fiecare pacient în planul $(r_1,r_0)$. Diagonala $r_0=r_1$ este frontiera de decizie.}
+\label{fig:test}
+\end{figure}
+
+Tabelul~\ref{tab:test} și Figura~\ref{fig:test} rezumă rezultatele. Clasificatorul prin subspații nu a produs niciun pozitiv fals; cele \tsFN{} erori sunt pacienți cu cancer clasificați drept prostatită. Figura~\ref{fig:rez} arată că acești pacienți se află lângă diagonală. Toți trei au markeri inflamatori crescuți (leucocite între 11 și 35/câmp, CRP între 10 și 43\,mg/L, temperatură între 37{,}5 și 38{,}3\,°C), adică profilul cazurilor de cancer cu inflamație asociată din Secțiunea~\ref{sec:date}: tocmai cazurile pe care le-am construit ca fiind dificile. Pentru o aplicație medicală, un negativ fals (cancer ratat) este mai grav decât un pozitiv fals; pragul $\tau$ al scorului $s(z)$ poate fi coborât sub $0$ pentru a crește sensibilitatea cu prețul specificității, iar curba ROC arată acest compromis. Diferența dintre cele două metode pe test (un pacient din \Ntest) nu este semnificativă: intervalele de încredere se suprapun aproape complet.
+
+\subsection{Exemplu: un pacient nou}
+Fie un pacient cu vârsta 64 de ani, volum 38\,cm$^3$, PSA 7{,}2\,ng/mL, raport PSA liber 12\%, viteză PSA 1{,}1\,ng/mL/an, 5 leucocite/câmp, CRP 2{,}5\,mg/L, temperatura 36{,}7\,°C, scor de durere 3, PCA3 48 și PI-RADS 4. După standardizare, reziduurile sunt $r_0=\exRp$ (față de prostatită) și $r_1=\exRc$ (față de cancer), deci $\hat c=1$: profilul este mult mai apropiat de subspațiul clasei cancer. Într-un context real, rezultatul ar indica doar că pacientul trebuie investigat în continuare (biopsie).
+
+%=====================================================================
+\section{Limitări}
+%=====================================================================
+\begin{enumerate}[nosep]
+\item \textbf{Date sintetice.} Distribuțiile din Tabelul~\ref{tab:caract} sunt alese după tendințe clinice calitative, nu estimate din date reale. Pe date reale, clasele se suprapun probabil mai mult, iar acuratețea ar fi mai mică. Codul poate fi rulat neschimbat pe un CSV real cu aceleași coloane.
+\item \textbf{Set de test mic.} Cu $\Ntest$ pacienți de test, intervalul de încredere al acurateței are o lățime de circa 6 puncte procentuale.
+\item \textbf{Modelul liniar.} Fiecare clasă este aproximată printr-un subspațiu afin. Dacă o clasă ar avea mai multe subtipuri foarte diferite (de exemplu, prostatită acută și cronică), un singur subspațiu ar putea fi insuficient; o extensie naturală ar fi câte un subspațiu pentru fiecare subtip.
+\item \textbf{Scop.} Proiectul ilustrează algebra liniară. Nu este validat clinic și nu poate fi folosit pentru diagnostic.
+\end{enumerate}
+
+%=====================================================================
+\section{Concluzii}
+%=====================================================================
+Am formulat discriminarea cancer de prostată vs.\ prostatită ca o problemă de aproximare prin subspații și am rezolvat-o cu SVD. Teorema Eckart--Young--Mirsky garantează că primii $k$ vectori singulari stângi ai matricei centrate a unei clase dau subspațiul afin de dimensiune $k$ cel mai apropiat de pacienții acelei clase, iar proiecția ortogonală dă distanța unui pacient nou la acest subspațiu. Pe datele sintetice, un subspațiu de dimensiune $k=\kSub$ per clasă este suficient pentru o acuratețe pe test de \tsAcc{} și AUC $=\tsAuc$. Analiza spectrului a evidențiat în plus că prima direcție singulară a datelor, găsită fără etichete, este o axă clinică interpretabilă „tumoral vs.\ inflamator”, iar ultima valoare singulară, aproape nulă, a evidențiat redundanța introdusă de densitatea PSA.
+
+\appendix
+\section{Structura codului și rulare}
+\begin{tabular}{@{}ll@{}}
+\texttt{generare\_date.py} & generarea datelor sintetice (Tabelul~\ref{tab:caract}); citire/scriere CSV\\
+\texttt{svd\_clasificare.py} & SVD propriu, standardizare, PCA, clasificatorul, metrici, validare\\
+\texttt{main.py} & experimentul complet; scrie \texttt{figuri/*.png} și \texttt{rezultate.json}\\
+\end{tabular}
+
+\medskip\noindent Rulare: \texttt{python main.py} (sau \texttt{python main.py date\_reale.csv}). Dependențe: \texttt{numpy}, \texttt{matplotlib}. Toate numerele din acest raport sunt citite automat din \texttt{rezultate.json}.
+
+\begin{thebibliography}{9}\small
+\bibitem{strang} G.~Strang, \emph{Introduction to Linear Algebra}, ed.~5, Wellesley-Cambridge Press, 2016 (cap.~7: SVD).
+\bibitem{golub} G.~H.~Golub, C.~F.~Van Loan, \emph{Matrix Computations}, ed.~4, Johns Hopkins University Press, 2013.
+\bibitem{trefethen} L.~N.~Trefethen, D.~Bau, \emph{Numerical Linear Algebra}, SIAM, 1997.
+\bibitem{hornjohnson} R.~A.~Horn, C.~R.~Johnson, \emph{Topics in Matrix Analysis}, Cambridge University Press, 1991.
+\bibitem{eckartyoung} C.~Eckart, G.~Young, The approximation of one matrix by another of lower rank, \emph{Psychometrika} 1(3), 1936, 211--218.
+\bibitem{elden} L.~Eldén, \emph{Matrix Methods in Data Mining and Pattern Recognition}, SIAM, 2007 (cap.~10: clasificarea cifrelor scrise de mână prin SVD).
+\bibitem{wold} S.~Wold, Pattern recognition by means of disjoint principal components models, \emph{Pattern Recognition} 8(3), 1976, 127--139.
+\bibitem{catalona} W.~J.~Catalona et al., Use of the percentage of free prostate-specific antigen to enhance differentiation of prostate cancer from benign prostatic disease, \emph{JAMA} 279(19), 1998, 1542--1547.
+\bibitem{nadler} R.~B.~Nadler et al., Effect of inflammation and benign prostatic hyperplasia on elevated serum prostate specific antigen levels, \emph{J.~Urol.} 154(2), 1995, 407--413.
+\bibitem{krieger} J.~N.~Krieger, L.~Nyberg, J.~C.~Nickel, NIH consensus definition and classification of prostatitis, \emph{JAMA} 282(3), 1999, 236--237.
+\end{thebibliography}
+\end{document}
